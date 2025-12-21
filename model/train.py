@@ -4,9 +4,9 @@ import torch
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from UnetModel import build_unet
-from load import Crack500Whole   # 你写的整图Dataset
+from load import UnionCsvDataset   # 你写的整图Dataset
 from train_loop import train_one_epoch, validate
-from loss import DiceBCELoss
+from loss import DiceFocalLoss
 def get_args():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data_root', type=str, required=True)
@@ -23,14 +23,15 @@ def main(args):
     writer = SummaryWriter(args.save_dir)
 
     # 数据
-    train_ds = Crack500Whole(args.data_root, 'train', crop_size=args.size)
-    val_ds   = Crack500Whole(args.data_root, 'val',   crop_size=args.size)
-    train_loader = DataLoader(train_ds, batch_size=args.bs, shuffle=True,  num_workers=4, pin_memory=True)
-    val_loader   = DataLoader(val_ds,   batch_size=args.bs, shuffle=False, num_workers=4, pin_memory=True)
+    train_ds = UnionCsvDataset('train.csv', crop_size=256, train=True)
+    val_ds   = UnionCsvDataset('val.csv',   crop_size=256, train=False)
+
+    train_loader = DataLoader(train_ds, batch_size=args.bs, shuffle=True,  num_workers=4)
+    val_loader   = DataLoader(val_ds,   batch_size=args.bs, shuffle=False, num_workers=4)
 
     # 模型 & 优化
     model = build_unet(pretrained=True).to(device)
-    loss_fn = DiceBCELoss(dice_weight=1.0, bce_weight=1.0)
+    loss_fn = DiceFocalLoss(dice_weight=1.0, focal_weight=1.0)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
 

@@ -1,22 +1,14 @@
 # loss.py
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+import segmentation_models_pytorch as smp
 
-class DiceBCELoss(nn.Module):
-    def __init__(self, dice_weight=1.0, bce_weight=1.0):
-        super().__init__()
-        self.dice_weight = dice_weight
-        self.bce_weight  = bce_weight
+class DiceFocalLoss:
+    def __init__(self, dice_weight=1.0, focal_weight=1.0):
+        self.dice = smp.losses.DiceLoss(mode='binary')
+        self.focal = smp.losses.FocalLoss(mode='binary')
+        self.dw = dice_weight
+        self.fw = focal_weight
 
-    def forward(self, preds, targets):
-        # flatten
-        preds  = preds.view(-1)
-        targets = targets.view(-1)
-
-        bce = F.binary_cross_entropy_with_logits(preds, targets)
-
-        preds = torch.sigmoid(preds)
-        inter = (preds * targets).sum()
-        dice = 1 - (2.*inter + 1) / (preds.sum() + targets.sum() + 1)
-        return self.bce_weight*bce + self.dice_weight*dice
+    def __call__(self, logits, targets):
+        loss_dice = self.dice(logits, targets)
+        loss_focal = self.focal(logits, targets)
+        return self.dw * loss_dice + self.fw * loss_focal

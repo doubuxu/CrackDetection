@@ -1,64 +1,72 @@
-import os, cv2, numpy as np
+# union_csv_dataset.py
+import cv2
+import numpy as np
+import pandas as pd
 from torch.utils.data import Dataset
-from pathlib import Path
-from albumentations import Compose, Resize, Normalize, RandomCrop
+
+from albumentations import (
+    Compose,
+    Normalize,
+    Resize,
+    HorizontalFlip,
+    VerticalFlip,
+    RandomBrightnessContrast,
+    RandomGamma
+)
+from albumentations.augmentations.crops.transforms import CropNonEmptyMaskIfExists
 from albumentations.pytorch import ToTensorV2
 
 mean = [0.485, 0.456, 0.406]
 std  = [0.229, 0.224, 0.225]
 
-def get_transforms(train=True, crop_size=256):
-    if train:
-        return Compose([RandomCrop(crop_size, crop_size),
-                        Normalize(mean=mean, std=std), ToTensorV2()])
-    else:
-        return Compose([Resize(crop_size, crop_size),
-                        Normalize(mean=mean, std=std), ToTensorV2()])
 
-class Crack500Whole(Dataset):
-    def __init__(self, root, split='train', crop_size=256):
-        self.root      = root
-        self.split     = split
-        self.img_dir   = os.path.join(root, split)
-        # 掩码目录：训练用 'label'，验证用 'val_label'
-        self.mask_dir  = os.path.join(root, 'label' if split == 'train' else 'val_label')
+class UnionCsvDataset(Dataset):
+    def __init__(self, csv_file, crop_size=256, train=True):
+        self.df = pd.read_csv(csv_file)
+        self.train = train
         self.crop_size = crop_size
+        self.transform = self._build_transform()
 
-        # ---- 统一过滤：只保留有对应掩码的样本 ----
-        all_img = [f for f in os.listdir(self.img_dir)
-                   if f.lower().endswith(('.jpg', '.png'))]
-        self.ids = []
-        for name in all_img:
-            stem = Path(name).stem
-            if any(os.path.isfile(os.path.join(self.mask_dir, stem + ext))
-                   for ext in ['.png', '.jpg', '.jpeg']):
-                self.ids.append(name)
-        if len(self.ids) == 0:
-            raise RuntimeError(f'No valid image-mask pairs in {split}/'
-                               f'{os.path.basename(self.mask_dir)}')
-        self.ids.sort()   # 保证 deterministic
-        self.transform = get_transforms(train=(split == 'train'), crop_size=crop_size)
+    def _build_transform(self):
+        if self.train:
+            return Compose([
+                # 80% 概率裁到有裂缝区域
+                CropNonEmptyMaskIfExists(
+                    self.crop_size,
+                    self.crop_size,
+                    ignore_values=[0],
+                    p=0.8
+                ),
+                Resize(self.crop_size, self.crop_size),
+                HorizontalFlip(p=0.5),
+                VerticalFlip(p=0.5),
+                RandomBrightnessContrast(p=0.3),
+                RandomGamma(p=0.3),
+                Normalize(mean=mean, std=std),
+                ToTensorV2()
+            ])
+        else:
+            return Compose([
+                Resize(self.crop_size, self.crop_size),
+                Normalize(mean=mean, std=std),
+                ToTensorV2()
+            ])
 
     def __len__(self):
-        return len(self.ids)
+        return len(self.df)
 
     def __getitem__(self, idx):
-        name     = self.ids[idx]
-        img_path = os.path.join(self.img_dir, name)
-        stem     = Path(name).stem
-        # 探测掩码文件
-        for ext in ['.png', '.jpg', '.jpeg']:
-            mask_path = os.path.join(self.mask_dir, stem + ext)
-            if os.path.isfile(mask_path):
-                break
-        else:
-            raise FileNotFoundError(f'No mask for {stem} in {self.mask_dir}')
+        row = self.df.iloc[idx]
 
-        image = cv2.imread(img_path)[:, :, ::-1]
-        mask  = cv2.imread(mask_path, 0)
-        if mask is None:
-            raise ValueError(f'Broken mask: {mask_path}')
-        mask  = (mask > 0).astype(np.float32)
+        img = cv2.imread(row.img)
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
-        aug   = self.transform(image=image, mask=mask)
-        return aug['image'], aug['mask'].unsqueeze(0)
+        msk = cv2.imread(row.label, 0)
+        msk = (msk > 0).astype(np.uint8)
+
+        aug = self.transform(image=img, mask=msk)
+
+        image = aug['image']
+        mask  = aug['mask'].unsqueeze(0).float()  # 1×H×W
+
+        return image, mask
